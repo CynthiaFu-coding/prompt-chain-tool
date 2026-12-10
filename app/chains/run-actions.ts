@@ -5,7 +5,11 @@ import { GoogleGenAI } from "@google/genai";
 import { requireAdmin } from "@/utils/require-admin";
 
 const MODEL = "gemini-3.8-flash";
-async function withRetry<T>(fn: () => Promise<T>, tries = 4): Promise<T> {
+async function withRetry<T>(
+    fn: () => Promise<T>,
+    deadline: number,
+    tries = 4,
+): Promise<T> {
     let lastErr: unknown;
     for (let attempt = 0; attempt < tries; attempt++) {
         try {
@@ -17,9 +21,15 @@ async function withRetry<T>(fn: () => Promise<T>, tries = 4): Promise<T> {
             const retryable =
                 msg.includes("503") ||
                 msg.includes("429") ||
-                msg.includes("UNAVAILABLE");
-            if (!retryable || attempt === tries - 1) throw e;
-            await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+                msg.includes("504") ||
+                msg.includes("UNAVAILABLE") ||
+                msg.includes("DEADLINE_EXCEEDED");
+            const wait = 2000 * (attempt + 1);
+            // 不超过 Vercel 的 60 秒限制：时间不够就不再重试
+            if (!retryable || attempt === tries - 1 || Date.now() + wait > deadline) {
+                throw e;
+            }
+            await new Promise((r) => setTimeout(r, wait));
         }
     }
     throw lastErr;
@@ -36,6 +46,7 @@ export async function runChain(formData: FormData) {
         .eq("chain_id", chainId)
         .order("step_order", { ascending: true });
 
+    const deadline = Date.now() + 40000;
     const outputs: { step: number; instruction: string; output: string }[] = [];
     let finalOutput = "";
 
@@ -84,6 +95,7 @@ export async function runChain(formData: FormData) {
                         },
                     ],
                 }),
+                deadline,
             );
 
             const text = (res.text ?? "").trim();
@@ -91,7 +103,11 @@ export async function runChain(formData: FormData) {
             finalOutput = text;
         }
     } catch (e) {
-        finalOutput = `Error: ${e instanceof Error ? e.message : String(e)}`;
+        const raw = e instanceof Error ? e.message : String(e);
+        finalOutput =
+            raw.includes("DEADLINE_EXCEEDED") || raw.includes("504")
+                ? "Error: The AI took too long to answer. Please try again."
+                : `Error: ${raw}`;
     }
 
     await supabase.from("prompt_chain_runs").insert({
