@@ -91,10 +91,14 @@ export async function runChain(formData: FormData) {
                     contents: [
                         {
                             role: "user",
-                            parts: [
-                                { inlineData: { mimeType, data: base64 } },
-                                { text: prompt },
-                            ],
+                            // 只在第 1 步给 AI 看图；后面的步骤用上一步的文字结果，更快
+                            parts:
+                                i === 0
+                                    ? [
+                                          { inlineData: { mimeType, data: base64 } },
+                                          { text: prompt },
+                                      ]
+                                    : [{ text: prompt }],
                         },
                     ],
                 }),
