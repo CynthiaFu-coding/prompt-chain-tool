@@ -10,6 +10,7 @@ import {
     moveStep,
 } from "../step-actions";
 import { runChain, deleteRun } from "../run-actions";
+import GenerateForm from "@/components/generate-form";
 
 export const maxDuration = 60;
 
@@ -216,22 +217,12 @@ export default async function ChainPage({
                     Paste an image URL. The chain runs every step in order. This can take
                     10–30 seconds.
                 </p>
-                <form action={runChain} className="mt-4 space-y-3">
-                    <input type="hidden" name="chain_id" value={chain.id} />
-                    <input
-                        name="image_url"
-                        required
-                        type="url"
-                        placeholder="https://example.com/image.jpg"
-                        className={inputClass}
-                    />
-                    <button
-                        type="submit"
-                        className="rounded-full bg-yellow-300 px-5 py-2 text-sm font-bold text-black hover:bg-yellow-200"
-                    >
-                        Generate
-                    </button>
-                </form>
+                <GenerateForm
+                    action={runChain}
+                    chainId={chain.id}
+                    stepCount={steps.length}
+                    inputClass={inputClass}
+                />
             </section>
 
             {/* 历史结果 */}
@@ -240,7 +231,7 @@ export default async function ChainPage({
                     Generated results ({runs.length})
                 </h2>
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                    {runs.map((r) => {
+                    {runs.map((r, runIdx) => {
                         const outs = (r.step_outputs ?? []) as {
                             step: number;
                             output: string;
@@ -258,7 +249,7 @@ export default async function ChainPage({
                                 />
                                 <div className="space-y-3 p-4">
                                     <p className="font-semibold">{r.final_output || "(empty)"}</p>
-                                    <details className="text-sm">
+                                    <details className="text-sm" open={runIdx === 0}>
                                         <summary className="cursor-pointer text-zinc-500">
                                             All step outputs
                                         </summary>
