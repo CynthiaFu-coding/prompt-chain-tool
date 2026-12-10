@@ -4,32 +4,34 @@ import { revalidatePath } from "next/cache";
 import { GoogleGenAI } from "@google/genai";
 import { requireAdmin } from "@/utils/require-admin";
 
-const MODEL = "gemini-3.8-flash";
-async function withRetry<T>(
-    fn: () => Promise<T>,
-    deadline: number,
-    tries = 4,
+// 和 MEMEify 一样：第一个模型慢或繁忙时，自动换下一个更轻的模型
+const MODELS = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-flash-lite-latest"];
+const CALL_TIMEOUT_MS = 20000;
+
+function isBusyError(e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return (
+        msg.includes("503") ||
+        msg.includes("429") ||
+        msg.includes("504") ||
+        msg.includes("UNAVAILABLE") ||
+        msg.includes("DEADLINE_EXCEEDED")
+    );
+}
+
+async function generateWithFallback<T>(
+    call: (model: string) => Promise<T>,
+    limit: number,
 ): Promise<T> {
     let lastErr: unknown;
-    for (let attempt = 0; attempt < tries; attempt++) {
+    for (const model of MODELS) {
+        // 不超过 Vercel 的 60 秒限制：剩余时间不够再试一次就停
+        if (lastErr && Date.now() + CALL_TIMEOUT_MS > limit) break;
         try {
-            return await fn();
+            return await call(model);
         } catch (e) {
             lastErr = e;
-            const msg = e instanceof Error ? e.message : String(e);
-            // 只在「繁忙/限流」时重试，其他错误直接抛出
-            const retryable =
-                msg.includes("503") ||
-                msg.includes("429") ||
-                msg.includes("504") ||
-                msg.includes("UNAVAILABLE") ||
-                msg.includes("DEADLINE_EXCEEDED");
-            const wait = 2000 * (attempt + 1);
-            // 不超过 Vercel 的 60 秒限制：时间不够就不再重试
-            if (!retryable || attempt === tries - 1 || Date.now() + wait > deadline) {
-                throw e;
-            }
-            await new Promise((r) => setTimeout(r, wait));
+            if (!isBusyError(e)) throw e;
         }
     }
     throw lastErr;
@@ -46,7 +48,7 @@ export async function runChain(formData: FormData) {
         .eq("chain_id", chainId)
         .order("step_order", { ascending: true });
 
-    const deadline = Date.now() + 40000;
+    const limit = Date.now() + 55000;
     const outputs: { step: number; instruction: string; output: string }[] = [];
     let finalOutput = "";
 
@@ -70,7 +72,7 @@ export async function runChain(formData: FormData) {
 
         const ai = new GoogleGenAI({
             apiKey: process.env.GEMINI_API_KEY,
-            httpOptions: { timeout: 25000 },
+            httpOptions: { timeout: CALL_TIMEOUT_MS },
         });
 
         for (let i = 0; i < steps.length; i++) {
@@ -82,9 +84,10 @@ export async function runChain(formData: FormData) {
                 ? `${previous}\n\nNow do step ${i + 1}:\n${s.instruction}`
                 : s.instruction;
 
-            const res = await withRetry(() =>
+            const res = await generateWithFallback(
+                (model) =>
                 ai.models.generateContent({
-                    model: MODEL,
+                    model,
                     contents: [
                         {
                             role: "user",
@@ -95,7 +98,7 @@ export async function runChain(formData: FormData) {
                         },
                     ],
                 }),
-                deadline,
+                limit,
             );
 
             const text = (res.text ?? "").trim();
